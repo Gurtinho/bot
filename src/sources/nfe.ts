@@ -1,0 +1,61 @@
+import { getText } from '../http.js';
+import type { Alerta } from '../types.js';
+
+// O portal nacional (nfe.fazenda.gov.br) tem cadeia de certificado incompleta; o portal SVRS
+// publica os mesmos documentos com certificado válido.
+const BASE = 'https://dfe-portal.svrs.rs.gov.br';
+const SISTEMAS = [
+  { path: 'Nfe', nome: 'NF-e' },
+  { path: 'Nfce', nome: 'NFC-e' },
+  { path: 'Cte', nome: 'CT-e' },
+  { path: 'Mdfe', nome: 'MDF-e' },
+];
+const SECOES = ['Notas Técnicas', 'Informes Técnicos'];
+
+const decode = (s: string) =>
+  s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+const limpar = (s: string) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+
+export const ehRTC = (txt: string) => /RTC|IBS|CBS|Reforma Tribut|Imposto Seletivo/i.test(txt);
+
+async function pagina(sis: (typeof SISTEMAS)[number]): Promise<Alerta[]> {
+  const html = await getText(`${BASE}/${sis.path}/Documentos`);
+  const out: Alerta[] = [];
+  // Cada seção começa em <h1 class="artigo__titulo">Nome</h1>
+  const partes = html.split(/<h1 class="artigo__titulo">/).slice(1);
+  for (const parte of partes) {
+    const secao = limpar(parte.slice(0, parte.indexOf('</h1>')));
+    if (!SECOES.includes(secao)) continue;
+    for (const art of parte.split('<article class="conteudo-lista__item').slice(1)) {
+      const data = /datetime="\s*([\d/]+)"/.exec(art)?.[1];
+      const a = /download_arquivo_estatico\('(\w+)',\s*(\d+),\s*'([^']+)'\);">([\s\S]*?)<\/a>/.exec(art);
+      if (!a) continue;
+      const [, sistema, tipo, arquivoRaw, tituloHtml] = a;
+      const arquivo = decode(arquivoRaw!);
+      const titulo = limpar(tituloHtml!);
+      const descricao = limpar(/<\/header>([\s\S]*?)<\/article>|<\/header>([\s\S]*)$/.exec(art)?.[0] ?? '');
+      out.push({
+        id: `dfe:${sis.path}:${secao}:${arquivo}`,
+        fonte: ehRTC(`${titulo} ${descricao} ${arquivo}`) ? `${sis.nome} – Reforma Tributária (RTC)` : `${sis.nome} – ${secao}`,
+        titulo,
+        descricao: descricao.slice(0, 500) || undefined,
+        url: `${BASE}/${sistema}/DownloadArquivoEstatico/?sistema=${sistema}&tipoArquivo=${tipo}&nomeArquivo=${encodeURIComponent(arquivo)}`,
+        pagina: `${BASE}/${sis.path}/Documentos`,
+        data,
+      });
+    }
+  }
+  return out;
+}
+
+/** NTs e Informes de NF-e, NFC-e, CT-e e MDF-e (mesmo portal, mesmo layout). */
+export async function notasTecnicas(): Promise<Alerta[]> {
+  const out: Alerta[] = [];
+  for (const sis of SISTEMAS) {
+    try { out.push(...(await pagina(sis))); } catch (e) { console.error(`[${sis.nome}]`, (e as Error).message); }
+  }
+  return out;
+}

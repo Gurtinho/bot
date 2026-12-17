@@ -1,0 +1,284 @@
+import { createHash } from 'node:crypto';
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits,
+  type Message, PermissionFlagsBits, REST, Routes, SlashCommandBuilder, type TextBasedChannel,
+} from 'discord.js';
+import { carregarCanais, salvarCanais } from './canais.js';
+import { INTERVALO_MIN } from './config.js';
+import { ehPdf, iaAtiva, resumir } from './ia.js';
+import { aprender, aprenderAtivo, TEMAS } from './aprender.js';
+import { consumirAviso, rodapeIA } from './cota.js';
+import { analisarImpacto, impactoAtivo } from './impacto.js';
+import { coletar, novos } from './monitor.js';
+import type { Alerta } from './types.js';
+
+const { DISCORD_TOKEN, CHANNEL_ID, GUILD_ID, ADMIN_ID } = process.env;
+if (!DISCORD_TOKEN) throw new Error('Defina DISCORD_TOKEN no .env');
+
+const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+
+const hash = (id: string) => createHash('sha1').update(id).digest('hex').slice(0, 12);
+
+const embed = (a: Alerta, texto?: string | null, ia = false) =>
+  new EmbedBuilder()
+    .setColor(0x2b7a4b)
+    .setAuthor({ name: a.fonte })
+    .setTitle(a.titulo.slice(0, 256))
+    .setDescription((texto ?? a.descricao)?.slice(0, 4000) || null)
+    .setFooter({ text: [(a.data ?? '').replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$3/$2/$1'), ia ? rodapeIA() : ''].filter(Boolean).join('  ·  ') });
+
+const urlOk = (u?: string): u is string => !!u && u.length <= 512;
+
+/** Botões: baixar documento, abrir a página e pedir explicação detalhada. */
+function botoes(a: Alerta) {
+  const row = new ActionRowBuilder<ButtonBuilder>();
+  const pdf = ehPdf(a);
+  if (urlOk(a.url))
+    row.addComponents(
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(a.url).setLabel(pdf ? '📄 Baixar' : '🔗 Abrir'),
+    );
+  if (urlOk(a.pagina))
+    row.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(a.pagina).setLabel('🌐 Página'));
+  if (pdf && iaAtiva())
+    row.addComponents(
+      new ButtonBuilder().setStyle(ButtonStyle.Primary).setCustomId(`det:${hash(a.id)}`).setLabel('🔎 Explicar em detalhe'),
+    );
+  if (pdf && impactoAtivo() && a.fonte.includes('RTC'))
+    row.addComponents(
+      new ButtonBuilder().setStyle(ButtonStyle.Secondary).setCustomId(`imp:${hash(a.id)}`).setLabel('🧩 Impacto no sistema'),
+    );
+  return row.components.length ? [row] : [];
+}
+
+const mensagem = (a: Alerta, resumo?: string | null, ia = false) => ({ embeds: [embed(a, resumo, ia && !!resumo)], components: botoes(a) });
+
+const MAX_RESUMOS_POR_CICLO = 3;
+
+/** Avisa o admin por DM (falha de envio, config.json sumido...). Nunca lança erro. */
+async function avisarAdmin(texto: string) {
+  console.error('[admin]', texto);
+  if (!ADMIN_ID) return;
+  try {
+    const u = await client.users.fetch(ADMIN_ID);
+    await u.send(`⚠️ **Bot Reforma Tributária**\n${texto}`.slice(0, 1900));
+  } catch (e) {
+    console.error('Não consegui avisar o admin:', (e as Error).message);
+  }
+}
+
+/**
+ * Canais de destino: config.json. Se o arquivo sumiu/está inválido, recria a partir do CHANNEL_ID do .env
+ * (se houver) e avisa o admin.
+ */
+async function destinos(): Promise<string[]> {
+  const canais = await carregarCanais();
+  if (canais && Object.keys(canais).length) return Object.values(canais);
+  let msg = canais ? 'O `data/config.json` está vazio.' : 'O `data/config.json` sumiu ou está inválido.';
+  const ch = CHANNEL_ID ? await client.channels.fetch(CHANNEL_ID).catch(() => null) : null;
+  if (ch && 'guildId' in ch && ch.guildId) {
+    await salvarCanais({ [ch.guildId]: ch.id });
+    msg += ' Recriei a partir do `CHANNEL_ID` do .env. Use `/config canal` nos outros servidores.';
+    await avisarAdmin(msg);
+    return [ch.id];
+  }
+  await avisarAdmin(`${msg} Também não consegui usar o CHANNEL_ID. Nenhum alerta foi enviado: use /config canal.`);
+  return [];
+}
+
+/**
+ * Envia o alerta na hora, sem esperar a IA. Para NTs da reforma (RTC, máx. 3 por ciclo) o resumo
+ * é gerado depois e entra editando a própria mensagem.
+ */
+async function enviar(alertas: Alerta[]) {
+  const canais = await destinos();
+  if (!canais.length) return;
+  const enviadas: { a: Alerta; msgs: Message[] }[] = [];
+  const falhas = new Set<string>();
+  for (const a of alertas) {
+    const msgs: Message[] = [];
+    for (const id of canais) {
+      try {
+        const canal = (await client.channels.fetch(id)) as TextBasedChannel | null;
+        if (!canal || !('send' in canal)) throw new Error('canal não encontrado');
+        msgs.push(await canal.send(mensagem(a)));
+      } catch (e) {
+        if (!falhas.has(id)) {
+          falhas.add(id);
+          const lista = alertas.slice(0, 15).map((x) => `• ${x.titulo}${x.url ? ` — ${x.url}` : ''}`).join('\n');
+          await avisarAdmin(`Falha ao enviar para o canal \`${id}\`: ${(e as Error).message}\n${lista}`);
+        }
+      }
+    }
+    enviadas.push({ a, msgs });
+  }
+  let n = 0;
+  for (const { a, msgs } of enviadas) {
+    if (!msgs.length || !iaAtiva() || !a.fonte.includes('RTC') || !ehPdf(a) || n >= MAX_RESUMOS_POR_CICLO) continue;
+    n++;
+    const resumo = await resumir(a).catch((e) => (console.error('[ia]', (e as Error).message), null));
+    if (resumo) for (const m of msgs) await m.edit(mensagem(a, resumo, true)).catch((e) => console.error('[edit]', e.message));
+  }
+}
+
+async function verificar() {
+  const { alertas, primeira } = await novos();
+  if (primeira) return console.log('Primeira execução: estado inicial salvo, sem notificar.');
+  if (!alertas.length) return;
+  await enviar(alertas);
+  console.log(`${alertas.length} alerta(s) processado(s)`);
+}
+
+const comandos = [
+  new SlashCommandBuilder()
+    .setName('aprender')
+    .setDescription('Aprenda um tema da reforma e veja onde ele aparece no nosso sistema')
+    .addStringOption((o) => o.setName('tema').setDescription('Ex.: split payment, cClassTrib, crédito presumido').setRequired(true).setAutocomplete(true)),
+  new SlashCommandBuilder().setName('ajuda').setDescription('Mostra os comandos e como o bot funciona'),
+  new SlashCommandBuilder().setName('reforma').setDescription('Últimas movimentações da reforma tributária'),
+  new SlashCommandBuilder().setName('verificar').setDescription('Força uma checagem agora'),
+  new SlashCommandBuilder()
+    .setName('config')
+    .setDescription('Configura onde este servidor recebe os alertas')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setContexts(0)
+    .addSubcommand((c) =>
+      c
+        .setName('canal')
+        .setDescription('Define o canal de alertas deste servidor')
+        .addChannelOption((o) =>
+          o.setName('canal').setDescription('Canal de texto').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true),
+        ),
+    )
+    .addSubcommand((c) => c.setName('ver').setDescription('Mostra o canal configurado'))
+    .addSubcommand((c) => c.setName('remover').setDescription('Para de enviar alertas neste servidor')),
+  new SlashCommandBuilder()
+    .setName('resumo')
+    .setDescription('Resume com IA uma nota técnica da reforma (sem nada, pega a mais recente)')
+    .addStringOption((o) => o.setName('nt').setDescription('Opcional. Parte do título, ex: 2025.002 v1.61').setRequired(false)),
+];
+
+client.once('clientReady', async (c) => {
+  console.log(`Online como ${c.user.tag}`);
+  const rest = new REST().setToken(DISCORD_TOKEN!);
+  // Comandos globais (valem em qualquer servidor); limpa os de guild antigos para não duplicar.
+  await rest.put(Routes.applicationCommands(c.user.id), { body: comandos.map((x) => x.toJSON()) });
+  if (GUILD_ID) await rest.put(Routes.applicationGuildCommands(c.user.id, GUILD_ID), { body: [] }).catch(() => {});
+  if (!(await carregarCanais())) await destinos();
+  await verificar().catch(console.error);
+  setInterval(() => verificar().catch(console.error), INTERVALO_MIN * 60_000);
+});
+
+const ajuda = () =>
+  new EmbedBuilder()
+    .setColor(0x2b7a4b)
+    .setTitle('Bot Reforma Tributária')
+    .setDescription(
+      [
+        'Avisa quando sai NT/informe novo (NF-e, NFC-e, CT-e, MDF-e), projeto na Câmara ou notícia do Senado.',
+        '',
+        '`/reforma` — situação das leis principais',
+        '`/resumo` — resume a NT mais recente · `/resumo nt:2026.011` — uma NT específica',
+        '`/aprender tema:split payment` — explica um tema e mostra onde ele está no nosso sistema',
+        '`/verificar` — checa agora',
+        '`/config canal` — escolhe o canal de alertas',
+        '`/config ver` · `/config remover`',
+        '',
+        'No alerta: **Baixar** o PDF, **Abrir** a página, **Explicar em detalhe** ou ver o **Impacto no sistema** (o que já existe no nosso código e onde mexer).',
+      ].join('\n'),
+    );
+
+async function configurar(i: import('discord.js').ChatInputCommandInteraction) {
+  const ok = i.user.id === ADMIN_ID || i.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+  if (!i.guildId || !ok) return void i.reply({ content: 'Só quem gerencia o servidor pode usar isso.', ephemeral: true });
+  const canais = (await carregarCanais()) ?? {};
+  const sub = i.options.getSubcommand();
+  if (sub === 'ver') {
+    const id = canais[i.guildId];
+    return void i.reply({ content: id ? `Alertas vão para <#${id}>.` : 'Nenhum canal configurado. Use `/config canal`.', ephemeral: true });
+  }
+  if (sub === 'remover') {
+    delete canais[i.guildId];
+    await salvarCanais(canais);
+    return void i.reply({ content: 'Pronto, este servidor não recebe mais alertas.', ephemeral: true });
+  }
+  const canal = i.options.getChannel('canal', true);
+  const ch = await client.channels.fetch(canal.id);
+  const perms = ch && 'permissionsFor' in ch ? ch.permissionsFor(client.user!) : null;
+  const falta = [
+    ['ViewChannel', 'Ver canal'], ['SendMessages', 'Enviar mensagens'], ['EmbedLinks', 'Inserir links'],
+  ].filter(([f]) => !perms?.has(f as keyof typeof PermissionFlagsBits)).map(([, n]) => n);
+  if (falta.length) return void i.reply({ content: `Não tenho permissão em <#${canal.id}>: faltam ${falta.join(', ')}.`, ephemeral: true });
+  canais[i.guildId] = canal.id;
+  await salvarCanais(canais);
+  await i.reply({ content: `Pronto! Os alertas deste servidor vão para <#${canal.id}>.`, ephemeral: true });
+  if (ch && 'send' in ch) await ch.send('✅ Canal configurado: os alertas da Reforma Tributária (NTs, tramitação e notícias) chegam aqui.').catch(() => {});
+}
+
+client.on('interactionCreate', async (i) => {
+  if (i.isAutocomplete() && i.commandName === 'aprender') {
+    const q = i.options.getFocused().toLowerCase();
+    const lista = TEMAS.filter((t) => t.toLowerCase().includes(q)).slice(0, 25);
+    return void i.respond(lista.map((t) => ({ name: t, value: t }))).catch(() => {});
+  }
+  if (i.isButton() && i.customId.startsWith('det:')) {
+    await i.deferReply();
+    const h = i.customId.slice(4);
+    const a = (await coletar()).find((x) => hash(x.id) === h);
+    if (!a) return void i.editReply('Não achei mais esse documento no portal.');
+    const txt = await resumir(a, 'detalhado').catch((e) => (console.error('[ia]', (e as Error).message), null));
+    return void i.editReply({ embeds: [embed({ ...a, titulo: `🔎 ${a.titulo}` }, txt ?? consumirAviso() ?? 'Não consegui explicar este documento agora.', !!txt)] });
+  }
+  if (i.isButton() && i.customId.startsWith('imp:')) {
+    await i.deferReply();
+    const h = i.customId.slice(4);
+    const a = (await coletar()).find((x) => hash(x.id) === h);
+    if (!a) return void i.editReply('Não achei mais esse documento no portal.');
+    const txt = await analisarImpacto(a).catch((e) => (console.error('[impacto]', (e as Error).message), null));
+    return void i.editReply({ embeds: [embed({ ...a, titulo: `🧩 Impacto no sistema — ${a.titulo}`.slice(0, 250), data: undefined }, txt ?? consumirAviso() ?? 'Não consegui analisar o impacto agora.', !!txt)] });
+  }
+  if (!i.isChatInputCommand()) return;
+  if (i.commandName === 'config') return void configurar(i);
+  if (i.commandName === 'aprender') {
+    await i.deferReply();
+    if (!aprenderAtivo()) return void i.editReply('Defina GEMINI_TOKEN no .env para usar o /aprender.');
+    const tema = i.options.getString('tema', true);
+    const txt = await aprender(tema).catch((e) => (console.error('[aprender]', (e as Error).message), null));
+    return void i.editReply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0x2b7a4b)
+          .setTitle(`📚 ${tema}`.slice(0, 250))
+          .setDescription(txt ?? consumirAviso() ?? 'Não consegui montar a explicação agora. Tente de novo em instantes.')
+          .setFooter(txt ? { text: rodapeIA() } : null),
+      ],
+    });
+  }
+  if (i.commandName === 'ajuda') return void i.reply({ embeds: [ajuda()], ephemeral: true });
+  await i.deferReply();
+  if (i.commandName === 'verificar') {
+    await verificar();
+    return void i.editReply('Checagem concluída.');
+  }
+  if (i.commandName === 'resumo') {
+    if (!iaAtiva()) return void i.editReply('Defina GEMINI_TOKEN no .env para usar o resumo com IA.');
+    const termo = i.options.getString('nt')?.trim().toLowerCase();
+    const dataMs = (d?: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(d ?? ''); return m ? Date.UTC(+m[3]!, +m[2]! - 1, +m[1]!) : 0; };
+    const pdfs = (await coletar()).filter((a) => ehPdf(a));
+    // Sem termo: as NTs da reforma mais recentes (a ordem do portal desempata datas iguais).
+    const candidatos = termo
+      ? pdfs.filter((a) => a.titulo.toLowerCase().includes(termo)).sort((x, y) => Number(y.fonte.includes('RTC')) - Number(x.fonte.includes('RTC')))
+      : pdfs.filter((a) => a.fonte.includes('RTC')).sort((x, y) => dataMs(y.data) - dataMs(x.data));
+    if (!candidatos.length)
+      return void i.editReply(termo ? `Nenhuma NT encontrada com "${termo}". O /resumo só procura notas técnicas (ex.: 2026.011); para leis e projetos use /reforma.` : 'Não encontrei nenhuma NT da reforma no portal agora.');
+    // Pega a primeira que consegue resumir (a mais recente que estiver válida).
+    for (const a of candidatos.slice(0, termo ? 1 : 3)) {
+      const resumo = await resumir(a).catch(() => null);
+      if (resumo) return void i.editReply(mensagem(a, resumo, true));
+    }
+    return void i.editReply(consumirAviso() ?? 'Não consegui resumir a NT agora. Tente de novo em instantes.');
+  }
+  const mov = (await coletar()).filter((a) => a.fonte.startsWith('Câmara – tramitação'));
+  await i.editReply({ embeds: mov.slice(0, 10).map((a) => embed(a)) });
+});
+
+await client.login(DISCORD_TOKEN);
