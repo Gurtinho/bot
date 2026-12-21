@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cortar } from './texto.js';
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits,
   type Message, PermissionFlagsBits, REST, Routes, SlashCommandBuilder, type TextBasedChannel,
@@ -24,7 +25,7 @@ const embed = (a: Alerta, texto?: string | null, ia = false) =>
     .setColor(0x2b7a4b)
     .setAuthor({ name: a.fonte })
     .setTitle(a.titulo.slice(0, 256))
-    .setDescription((texto ?? a.descricao)?.slice(0, 4000) || null)
+    .setDescription((texto ? texto.slice(0, 4000) : a.descricao ? cortar(a.descricao, 1000) : '') || null)
     .setFooter({ text: [(a.data ?? '').replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$3/$2/$1'), ia ? rodapeIA() : ''].filter(Boolean).join('  ·  ') });
 
 const urlOk = (u?: string): u is string => !!u && u.length <= 512;

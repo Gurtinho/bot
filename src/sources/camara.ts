@@ -1,5 +1,6 @@
 import { PALAVRAS_CHAVE, PROPOSICOES } from '../config.js';
 import { getJson } from '../http.js';
+import { cortar } from '../texto.js';
 import type { Alerta } from '../types.js';
 
 const API = 'https://dadosabertos.camara.leg.br/api/v2';
@@ -68,7 +69,7 @@ export async function novasProposicoes(): Promise<Alerta[]> {
     id: `camara:nova:${p.id}`,
     fonte: 'Câmara – nova proposição',
     titulo: nome(p),
-    descricao: p.ementa.slice(0, 600),
+    descricao: cortar(p.ementa, 600),
     url: link(p.id),
     data: p.dataApresentacao,
   }));

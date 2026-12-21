@@ -1,4 +1,5 @@
 import { getText } from '../http.js';
+import { cortar } from '../texto.js';
 import type { Alerta } from '../types.js';
 
 // O portal nacional (nfe.fazenda.gov.br) tem cadeia de certificado incompleta; o portal SVRS
@@ -41,7 +42,7 @@ async function pagina(sis: (typeof SISTEMAS)[number]): Promise<Alerta[]> {
         id: `dfe:${sis.path}:${secao}:${arquivo}`,
         fonte: ehRTC(`${titulo} ${descricao} ${arquivo}`) ? `${sis.nome} – Reforma Tributária (RTC)` : `${sis.nome} – ${secao}`,
         titulo,
-        descricao: descricao.slice(0, 500) || undefined,
+        descricao: cortar(descricao, 500) || undefined,
         url: `${BASE}/${sistema}/DownloadArquivoEstatico/?sistema=${sistema}&tipoArquivo=${tipo}&nomeArquivo=${encodeURIComponent(arquivo)}`,
         pagina: `${BASE}/${sis.path}/Documentos`,
         data,
