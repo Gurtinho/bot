@@ -36,7 +36,7 @@ function botoes(a: Alerta) {
   const pdf = ehPdf(a);
   if (urlOk(a.url))
     row.addComponents(
-      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(a.url).setLabel(pdf ? '📄 Baixar' : '🔗 Abrir'),
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(a.url).setLabel(pdf || a.url.includes('DownloadArquivo') ? '📄 Baixar' : '🔗 Abrir'),
     );
   if (urlOk(a.pagina))
     row.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(a.pagina).setLabel('🌐 Página'));
@@ -175,7 +175,7 @@ const ajuda = () =>
     .setTitle('Bot Reforma Tributária')
     .setDescription(
       [
-        'Avisa quando sai NT/informe novo (NF-e, NFC-e, CT-e, MDF-e), projeto na Câmara ou notícia do Senado.',
+        'Avisa o que muda o sistema: NT, informe, schema (XML) e tabela nova de NF-e, NFC-e, CT-e e MDF-e.',
         '',
         '`/reforma` — situação das leis principais',
         '`/resumo` — resume a NT mais recente · `/resumo nt:2026.011` — uma NT específica',
@@ -212,7 +212,7 @@ async function configurar(i: import('discord.js').ChatInputCommandInteraction) {
   canais[i.guildId] = canal.id;
   await salvarCanais(canais);
   await i.reply({ content: `Pronto! Os alertas deste servidor vão para <#${canal.id}>.`, ephemeral: true });
-  if (ch && 'send' in ch) await ch.send('✅ Canal configurado: os alertas da Reforma Tributária (NTs, tramitação e notícias) chegam aqui.').catch(() => {});
+  if (ch && 'send' in ch) await ch.send('✅ Canal configurado: os alertas da Reforma Tributária (NTs, informes, schemas e tabelas) chegam aqui.').catch(() => {});
 }
 
 client.on('interactionCreate', async (i) => {

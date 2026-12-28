@@ -11,7 +11,8 @@ const SISTEMAS = [
   { path: 'Cte', nome: 'CT-e' },
   { path: 'Mdfe', nome: 'MDF-e' },
 ];
-const SECOES = ['Notas Técnicas', 'Informes Técnicos'];
+// Schemas = mudança de XML; Tabelas = códigos usados pelas regras (ex.: classificação tributária).
+const SECOES = ['Notas Técnicas', 'Informes Técnicos', 'Schemas', 'Tabelas'];
 
 const decode = (s: string) =>
   s

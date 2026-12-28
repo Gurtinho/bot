@@ -1,6 +1,5 @@
-import { PALAVRAS_CHAVE, PROPOSICOES } from '../config.js';
+import { PROPOSICOES } from '../config.js';
 import { getJson } from '../http.js';
-import { cortar } from '../texto.js';
 import type { Alerta } from '../types.js';
 
 const API = 'https://dadosabertos.camara.leg.br/api/v2';
@@ -11,7 +10,6 @@ interface Prop {
   numero: number;
   ano: number;
   ementa: string;
-  dataApresentacao?: string;
   statusProposicao?: {
     dataHora: string;
     sequencia: number;
@@ -53,24 +51,4 @@ export async function movimentacoes(): Promise<Alerta[]> {
     });
   }
   return out;
-}
-
-/** Descobre proposições novas que citam a reforma (PLPs, PECs, MPVs de ajuste etc.). */
-export async function novasProposicoes(): Promise<Alerta[]> {
-  const desde = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
-  const vistos = new Map<number, Prop>();
-  for (const kw of PALAVRAS_CHAVE.slice(0, 4)) {
-    const r = await getJson<{ dados: Prop[] }>(
-      `${API}/proposicoes?keywords=${encodeURIComponent(kw)}&dataInicio=${desde}&ordem=DESC&ordenarPor=id&itens=30`,
-    );
-    for (const p of r.dados) vistos.set(p.id, p);
-  }
-  return [...vistos.values()].map((p) => ({
-    id: `camara:nova:${p.id}`,
-    fonte: 'Câmara – nova proposição',
-    titulo: nome(p),
-    descricao: cortar(p.ementa, 600),
-    url: link(p.id),
-    data: p.dataApresentacao,
-  }));
 }
