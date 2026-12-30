@@ -1,4 +1,5 @@
 import { baixarFazenda } from '../http.js';
+import { registrar } from '../saude.js';
 import { cortar } from '../texto.js';
 import type { Alerta } from '../types.js';
 import { ehRTC, limpar } from './nfe.js';
@@ -18,10 +19,11 @@ export function interpretarLista(html: string, nome: string, lista: string): Ale
     const data = /(\d{2}\/\d{2}\/\d{4})/.exec(bruto)?.[1];
     const titulo = bruto.replace(/\s*[-–]?\s*Publicad[ao].*$/i, '').trim();
     const descricao = limpar(resto!);
+    const nota = /MDF-?e/i.test(titulo) ? 'MDF-e' : nome; // o portal do CT-e também lista NTs do MDF-e
     const url = new URL(href!.replace(/&#x[DA];/gi, '').trim(), lista).href;
     return [{
       id: `nac:${nome}:${bruto}`,
-      fonte: ehRTC(`${titulo} ${descricao}`) ? `${nome} – Reforma Tributária (RTC)` : `${nome} – Notas Técnicas`,
+      fonte: ehRTC(`${titulo} ${descricao}`) ? `${nota} – Reforma Tributária (RTC)` : `${nota} – Notas Técnicas`,
       titulo,
       descricao: cortar(descricao, 500) || undefined,
       url,
@@ -37,10 +39,10 @@ export async function notasNacionais(): Promise<Alerta[]> {
   for (const { nome, url } of LISTAS) {
     try {
       const itens = interpretarLista((await baixarFazenda(url)).toString('utf8'), nome, url);
-      if (!itens.length) console.error(`[nacional ${nome}] nenhuma NT encontrada na página`);
+      registrar(`Portal nacional ${nome}`, itens.length ? null : 'nenhuma NT encontrada (o layout pode ter mudado)');
       out.push(...itens);
     } catch (e) {
-      console.error(`[nacional ${nome}]`, (e as Error).message);
+      registrar(`Portal nacional ${nome}`, (e as Error).message);
     }
   }
   return out;

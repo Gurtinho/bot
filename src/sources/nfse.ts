@@ -1,4 +1,5 @@
 import { getText } from '../http.js';
+import { registrar } from '../saude.js';
 import type { Alerta } from '../types.js';
 import { ehRTC, limpar } from './nfe.js';
 
@@ -41,10 +42,10 @@ export async function nfse(): Promise<Alerta[]> {
     const url = `${BASE}/${p}`;
     try {
       const itens = interpretarNfse(await getText(url), url);
-      if (!itens.length) console.error(`[NFS-e ${p}] nenhum documento encontrado na página`);
+      registrar(`Portal NFS-e (${p})`, itens.length ? null : 'nenhum documento encontrado (o layout pode ter mudado)');
       out.push(...itens.filter((a) => !out.some((x) => x.id === a.id)));
     } catch (e) {
-      console.error(`[NFS-e ${p}]`, (e as Error).message);
+      registrar(`Portal NFS-e (${p})`, (e as Error).message);
     }
   }
   return out;

@@ -1,14 +1,8 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { gravarJson, lerJson } from './arquivo.js';
 
 const FILE = 'data/state.json';
 
 interface State { vistos: string[] }
 
-export async function carregar(): Promise<State | null> {
-  try { return JSON.parse(await readFile(FILE, 'utf8')) as State; } catch { return null; }
-}
-
-export async function salvar(s: State) {
-  await mkdir('data', { recursive: true });
-  await writeFile(FILE, JSON.stringify({ vistos: s.vistos.slice(-5000) }, null, 1));
-}
+export const carregar = () => lerJson<State | null>(FILE, null);
+export const salvar = (s: State) => gravarJson(FILE, { vistos: s.vistos.slice(-5000) });

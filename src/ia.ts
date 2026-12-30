@@ -53,10 +53,13 @@ export async function baixarPdf(a: Alerta): Promise<string | null> {
   let pdf: Buffer;
   if (new URL(a.url!).hostname.endsWith('.fazenda.gov.br')) pdf = await baixarFazenda(a.url!);
   else {
-    const r = await fetch(a.url!, { signal: AbortSignal.timeout(60_000) });
+    // No gov.br o link .pdf abre uma página de visualização; o arquivo fica em /@@download/file.
+    const url = new URL(a.url!).hostname === 'www.gov.br' ? `${a.url}/@@download/file` : a.url!;
+    const r = await fetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!r.ok) throw new Error(`PDF ${r.status}`);
     pdf = Buffer.from(await r.arrayBuffer());
   }
+  if (!pdf.subarray(0, 1024).includes('%PDF')) throw new Error('o portal não devolveu um PDF');
   return pdf.length > MAX_PDF_BYTES ? null : pdf.toString('base64');
 }
 

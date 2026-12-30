@@ -1,4 +1,5 @@
 import { getText } from '../http.js';
+import { registrar } from '../saude.js';
 import { cortar } from '../texto.js';
 import type { Alerta } from '../types.js';
 
@@ -23,14 +24,14 @@ export const limpar = (s: string) => decode(s.replace(/<[^>]+>/g, ' ')).replace(
 
 export const ehRTC = (txt: string) => /RTC|IBS|CBS|Reforma Tribut|Imposto Seletivo/i.test(txt);
 
-async function pagina(sis: (typeof SISTEMAS)[number]): Promise<Alerta[]> {
+async function pagina(sis: (typeof SISTEMAS)[number], secoes = SECOES): Promise<Alerta[]> {
   const html = await getText(`${BASE}/${sis.path}/Documentos`);
   const out: Alerta[] = [];
   // Cada seção começa em <h1 class="artigo__titulo">Nome</h1>
   const partes = html.split(/<h1 class="artigo__titulo">/).slice(1);
   for (const parte of partes) {
     const secao = limpar(parte.slice(0, parte.indexOf('</h1>')));
-    if (!SECOES.includes(secao)) continue;
+    if (!secoes.includes(secao)) continue;
     for (const art of parte.split('<article class="conteudo-lista__item').slice(1)) {
       const data = /datetime="\s*([\d/]+)"/.exec(art)?.[1];
       const a = /download_arquivo_estatico\('(\w+)',\s*(\d+),\s*'([^']+)'\);">([\s\S]*?)<\/a>/.exec(art);
@@ -57,7 +58,23 @@ async function pagina(sis: (typeof SISTEMAS)[number]): Promise<Alerta[]> {
 export async function notasTecnicas(): Promise<Alerta[]> {
   const out: Alerta[] = [];
   for (const sis of SISTEMAS) {
-    try { out.push(...(await pagina(sis))); } catch (e) { console.error(`[${sis.nome}]`, (e as Error).message); }
+    const fonte = `Portal SVRS ${sis.nome}`;
+    try {
+      const itens = await pagina(sis);
+      registrar(fonte, itens.length ? null : 'nenhum documento encontrado (o layout pode ter mudado)');
+      out.push(...itens);
+    } catch (e) {
+      registrar(fonte, (e as Error).message);
+    }
+  }
+  return out;
+}
+
+/** Manuais oficiais (MOC) para a base de consulta; não geram aviso. */
+export async function manuais(): Promise<Alerta[]> {
+  const out: Alerta[] = [];
+  for (const sis of SISTEMAS.filter((s) => s.path !== 'Nfce')) {
+    try { out.push(...(await pagina(sis, ['Manuais']))); } catch (e) { console.error(`[manuais ${sis.nome}]`, (e as Error).message); }
   }
   return out;
 }

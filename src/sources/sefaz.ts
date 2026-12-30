@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { gravarJson, lerJson } from '../arquivo.js';
 import { baixarFazenda } from '../http.js';
+import { registrar } from '../saude.js';
 
 export const PORTAIS = {
   'NF-e': 'https://www.nfe.fazenda.gov.br/portal/disponibilidade.aspx',
@@ -66,20 +67,18 @@ export async function ler(): Promise<Leitura[]> {
   for (const [doc, url] of Object.entries(PORTAIS)) {
     try {
       const l = interpretar((await baixarFazenda(url)).toString('utf8'), doc);
-      if (!l.length) console.error(`[sefaz ${doc}] tabela não encontrada`);
+      registrar(`Painel SEFAZ ${doc}`, l.length ? null : 'tabela não encontrada (o layout pode ter mudado)');
       out.push(...l);
     } catch (e) {
-      console.error(`[sefaz ${doc}]`, (e as Error).message);
+      registrar(`Painel SEFAZ ${doc}`, (e as Error).message);
     }
   }
   return out;
 }
 
 export async function mudancas(): Promise<Mudancas> {
-  let estado: Estado = {};
-  try { estado = JSON.parse(await readFile(ARQUIVO, 'utf8')); } catch { /* primeira execução */ }
+  const estado = await lerJson<Estado>(ARQUIVO, {});
   const m = avaliar(estado, await ler());
-  await mkdir('data', { recursive: true });
-  await writeFile(ARQUIVO, JSON.stringify(estado));
+  await gravarJson(ARQUIVO, estado);
   return m;
 }
