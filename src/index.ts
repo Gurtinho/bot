@@ -11,6 +11,7 @@ import { aprender, aprenderAtivo, TEMAS } from './aprender.js';
 import { consumirAviso, rodapeIA } from './cota.js';
 import { analisarImpacto, impactoAtivo } from './impacto.js';
 import { coletar, novos } from './monitor.js';
+import { ler as lerSefaz, mudancas as mudancasSefaz, PORTAIS as PORTAIS_SEFAZ, type Mudancas } from './sources/sefaz.js';
 import type { Alerta } from './types.js';
 
 const { DISCORD_TOKEN, CHANNEL_ID, GUILD_ID, ADMIN_ID } = process.env;
@@ -20,12 +21,23 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 const hash = (id: string) => createHash('sha1').update(id).digest('hex').slice(0, 12);
 
+/** Uma linha fixa dizendo o que é cada tipo de publicação (vale mesmo sem IA e para XSD/planilhas). */
+const O_QUE_E: [RegExp, string][] = [
+  [/Schemas/, '🧱 Muda a estrutura do XML: dev atualiza os XSD e o teste revalida a emissão.'],
+  [/Tabelas/, '📋 Muda códigos/leiaute usados nas validações: conferir cadastros e regras do sistema.'],
+  [/Manuais/, '📘 Manual da API atualizado: conferir se a integração continua de acordo.'],
+  [/Informes/, 'ℹ️ Informe técnico: orientação ou tabela complementar às NTs.'],
+  [/Notas Técnicas/, '📌 Nota técnica: muda regra ou leiaute da nota; se não acompanhar, pode rejeitar.'],
+  [/RTC/, '⚖️ Reforma Tributária (IBS/CBS).'],
+];
+const explicacao = (a: Alerta) => (a.id.startsWith('camara:') ? '' : (O_QUE_E.find(([re]) => re.test(a.fonte))?.[1] ?? ''));
+
 const embed = (a: Alerta, texto?: string | null, ia = false) =>
   new EmbedBuilder()
     .setColor(0x2b7a4b)
     .setAuthor({ name: a.fonte })
     .setTitle(a.titulo.slice(0, 256))
-    .setDescription((texto ? texto.slice(0, 4000) : a.descricao ? cortar(a.descricao, 1000) : '') || null)
+    .setDescription((texto ? texto.slice(0, 4000) : [explicacao(a), a.descricao ? cortar(a.descricao, 1000) : ''].filter(Boolean).join('\n\n')) || null)
     .setFooter({ text: [(a.data ?? '').replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$3/$2/$1'), ia ? rodapeIA() : ''].filter(Boolean).join('  ·  ') });
 
 const urlOk = (u?: string): u is string => !!u && u.length <= 512;
@@ -44,7 +56,7 @@ function botoes(a: Alerta) {
     row.addComponents(
       new ButtonBuilder().setStyle(ButtonStyle.Primary).setCustomId(`det:${hash(a.id)}`).setLabel('🔎 Explicar em detalhe'),
     );
-  if (pdf && impactoAtivo() && a.fonte.includes('RTC'))
+  if (pdf && impactoAtivo() && /RTC|Notas Técnicas/.test(a.fonte))
     row.addComponents(
       new ButtonBuilder().setStyle(ButtonStyle.Secondary).setCustomId(`imp:${hash(a.id)}`).setLabel('🧩 Impacto no sistema'),
     );
@@ -53,7 +65,7 @@ function botoes(a: Alerta) {
 
 const mensagem = (a: Alerta, resumo?: string | null, ia = false) => ({ embeds: [embed(a, resumo, ia && !!resumo)], components: botoes(a) });
 
-const MAX_RESUMOS_POR_CICLO = 3;
+const MAX_RESUMOS_POR_CICLO = 8;
 
 /** Avisa o admin por DM (falha de envio, config.json sumido...). Nunca lança erro. */
 async function avisarAdmin(texto: string) {
@@ -87,8 +99,8 @@ async function destinos(): Promise<string[]> {
 }
 
 /**
- * Envia o alerta na hora, sem esperar a IA. Para NTs da reforma (RTC, máx. 3 por ciclo) o resumo
- * é gerado depois e entra editando a própria mensagem.
+ * Envia o alerta na hora, sem esperar a IA. Para todo PDF (reforma primeiro) a explicação
+ * é gerada depois e entra editando a própria mensagem.
  */
 async function enviar(alertas: Alerta[]) {
   const canais = await destinos();
@@ -113,8 +125,8 @@ async function enviar(alertas: Alerta[]) {
     enviadas.push({ a, msgs });
   }
   let n = 0;
-  for (const { a, msgs } of enviadas) {
-    if (!msgs.length || !iaAtiva() || !a.fonte.includes('RTC') || !ehPdf(a) || n >= MAX_RESUMOS_POR_CICLO) continue;
+  for (const { a, msgs } of [...enviadas].sort((x, y) => Number(y.a.fonte.includes('RTC')) - Number(x.a.fonte.includes('RTC')))) {
+    if (!msgs.length || !iaAtiva() || !ehPdf(a) || n >= MAX_RESUMOS_POR_CICLO) continue;
     n++;
     const resumo = await resumir(a).catch((e) => (console.error('[ia]', (e as Error).message), null));
     if (resumo) for (const m of msgs) await m.edit(mensagem(a, resumo, true)).catch((e) => console.error('[edit]', e.message));
@@ -123,20 +135,55 @@ async function enviar(alertas: Alerta[]) {
 
 async function verificar() {
   const { alertas, primeira } = await novos();
-  if (primeira) return console.log('Primeira execução: estado inicial salvo, sem notificar.');
-  if (!alertas.length) return;
+  if (primeira) console.log('Primeira execução: estado inicial salvo, sem notificar.');
+  if (!alertas.length) return 0;
   await enviar(alertas);
   console.log(`${alertas.length} alerta(s) processado(s)`);
+  return alertas.length;
+}
+
+const SEFAZ_MIN = 5;
+
+const botoesSefaz = () => [
+  new ActionRowBuilder<ButtonBuilder>().addComponents(
+    Object.entries(PORTAIS_SEFAZ).map(([doc, url]) => new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(url).setLabel(`Painel ${doc}`)),
+  ),
+];
+
+function embedsSefaz(m: Mudancas) {
+  const out: EmbedBuilder[] = [];
+  if (m.caiu.length)
+    out.push(new EmbedBuilder().setColor(0xd93025).setTitle('🔴 SEFAZ com problema')
+      .setDescription(m.caiu.map((c) => `**${c.chave}** — ${c.servicos.join(', ')}`).join('\n').slice(0, 4000)));
+  if (m.voltou.length)
+    out.push(new EmbedBuilder().setColor(0x2b7a4b).setTitle('🟢 SEFAZ voltou')
+      .setDescription(m.voltou.map((v) => `**${v.chave}** — ficou fora ~${v.minutos} min`).join('\n').slice(0, 4000)));
+  return out;
+}
+
+async function verificarSefaz() {
+  const embeds = embedsSefaz(await mudancasSefaz());
+  if (!embeds.length) return;
+  for (const id of await destinos()) {
+    try {
+      const canal = (await client.channels.fetch(id)) as TextBasedChannel | null;
+      if (!canal || !('send' in canal)) throw new Error('canal não encontrado');
+      await canal.send({ embeds, components: botoesSefaz() });
+    } catch (e) {
+      await avisarAdmin(`Falha ao enviar alerta da SEFAZ para \`${id}\`: ${(e as Error).message}`);
+    }
+  }
 }
 
 const comandos = [
+  new SlashCommandBuilder().setName('sefaz').setDescription('A SEFAZ está no ar? (NF-e e CT-e)'),
   new SlashCommandBuilder()
     .setName('aprender')
     .setDescription('Aprenda um tema da reforma e veja onde ele aparece no nosso sistema')
     .addStringOption((o) => o.setName('tema').setDescription('Ex.: split payment, cClassTrib, crédito presumido').setRequired(true).setAutocomplete(true)),
   new SlashCommandBuilder().setName('ajuda').setDescription('Mostra os comandos e como o bot funciona'),
   new SlashCommandBuilder().setName('reforma').setDescription('Últimas movimentações da reforma tributária'),
-  new SlashCommandBuilder().setName('verificar').setDescription('Força uma checagem agora'),
+  new SlashCommandBuilder().setName('verificar').setDescription('Checa agora se saiu algo novo (sem esperar o intervalo)'),
   new SlashCommandBuilder()
     .setName('config')
     .setDescription('Configura onde este servidor recebe os alertas')
@@ -154,7 +201,7 @@ const comandos = [
     .addSubcommand((c) => c.setName('remover').setDescription('Para de enviar alertas neste servidor')),
   new SlashCommandBuilder()
     .setName('resumo')
-    .setDescription('Resume com IA uma nota técnica da reforma (sem nada, pega a mais recente)')
+    .setDescription('Explica com IA uma nota técnica (sem nada, pega a mais recente)')
     .addStringOption((o) => o.setName('nt').setDescription('Opcional. Parte do título, ex: 2025.002 v1.61').setRequired(false)),
 ];
 
@@ -167,6 +214,8 @@ client.once('clientReady', async (c) => {
   if (!(await carregarCanais())) await destinos();
   await verificar().catch(console.error);
   setInterval(() => verificar().catch(console.error), INTERVALO_MIN * 60_000);
+  await verificarSefaz().catch(console.error);
+  setInterval(() => verificarSefaz().catch(console.error), SEFAZ_MIN * 60_000);
 });
 
 const ajuda = () =>
@@ -175,8 +224,9 @@ const ajuda = () =>
     .setTitle('Bot Reforma Tributária')
     .setDescription(
       [
-        'Avisa o que muda o sistema: NT, informe, schema (XML) e tabela nova de NF-e, NFC-e, CT-e e MDF-e.',
+        'Avisa o que muda o sistema: NT, informe, schema (XML) e tabela nova de NF-e, NFC-e, NFS-e, CT-e e MDF-e.',
         '',
+        '`/sefaz` — a SEFAZ está no ar? (quedas são avisadas sozinhas)',
         '`/reforma` — situação das leis principais',
         '`/resumo` — resume a NT mais recente · `/resumo nt:2026.011` — uma NT específica',
         '`/aprender tema:split payment` — explica um tema e mostra onde ele está no nosso sistema',
@@ -239,6 +289,19 @@ client.on('interactionCreate', async (i) => {
   }
   if (!i.isChatInputCommand()) return;
   if (i.commandName === 'config') return void configurar(i);
+  if (i.commandName === 'sefaz') {
+    await i.deferReply();
+    const l = await lerSefaz();
+    if (!l.length) return void i.editReply('Não consegui acessar os painéis da SEFAZ agora.');
+    const fora = l.filter((x) => x.fora.length);
+    const lidos = [...new Set(l.map((x) => x.chave.split(' ')[0]))].join(' e ');
+    return void i.editReply({
+      content: fora.length
+        ? `🔴 **Com problema:**\n${fora.map((x) => `**${x.chave}** — ${x.fora.join(', ')}`).join('\n')}`.slice(0, 1900)
+        : `🟢 ${lidos}: tudo verde em ${l.length} autorizadores.`,
+      components: botoesSefaz(),
+    });
+  }
   if (i.commandName === 'aprender') {
     await i.deferReply();
     if (!aprenderAtivo()) return void i.editReply('Defina GEMINI_TOKEN no .env para usar o /aprender.');
@@ -257,8 +320,10 @@ client.on('interactionCreate', async (i) => {
   if (i.commandName === 'ajuda') return void i.reply({ embeds: [ajuda()], ephemeral: true });
   await i.deferReply();
   if (i.commandName === 'verificar') {
-    await verificar();
-    return void i.editReply('Checagem concluída.');
+    const n = await verificar();
+    return void i.editReply(
+      n ? `🔔 ${n} novidade(s), enviada(s) no canal de alertas.` : '✅ Chequei agora: nada novo desde o último aviso. Para rever a NT mais recente, use `/resumo`.',
+    );
   }
   if (i.commandName === 'resumo') {
     if (!iaAtiva()) return void i.editReply('Defina GEMINI_TOKEN no .env para usar o resumo com IA.');
@@ -268,9 +333,9 @@ client.on('interactionCreate', async (i) => {
     // Sem termo: as NTs da reforma mais recentes (a ordem do portal desempata datas iguais).
     const candidatos = termo
       ? pdfs.filter((a) => a.titulo.toLowerCase().includes(termo)).sort((x, y) => Number(y.fonte.includes('RTC')) - Number(x.fonte.includes('RTC')))
-      : pdfs.filter((a) => a.fonte.includes('RTC')).sort((x, y) => dataMs(y.data) - dataMs(x.data));
+      : pdfs.filter((a) => /RTC|Notas Técnicas/.test(a.fonte)).sort((x, y) => dataMs(y.data) - dataMs(x.data));
     if (!candidatos.length)
-      return void i.editReply(termo ? `Nenhuma NT encontrada com "${termo}". O /resumo só procura notas técnicas (ex.: 2026.011); para leis e projetos use /reforma.` : 'Não encontrei nenhuma NT da reforma no portal agora.');
+      return void i.editReply(termo ? `Nenhuma NT encontrada com "${termo}". O /resumo só procura notas técnicas (ex.: 2026.011); para leis e projetos use /reforma.` : 'Não encontrei nenhuma NT nos portais agora.');
     // Pega a primeira que consegue resumir (a mais recente que estiver válida).
     for (const a of candidatos.slice(0, termo ? 1 : 3)) {
       const resumo = await resumir(a).catch(() => null);

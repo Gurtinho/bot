@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { reservar } from './cota.js';
+import { baixarFazenda } from './http.js';
 import type { Alerta } from './types.js';
 
 // Gemini (plano gratuito). Resumo rápido: modelo lite (~10-15s mesmo em PDF de 100 páginas);
@@ -13,19 +14,22 @@ const CACHE = 'data/resumos.json';
 
 const BASE = `Você é um colega do time de produto fiscal (devs, testers e suporte de um software de emissão de notas) avisando as pessoas no Discord.
 Escreva em português do Brasil, num tom natural e direto, como numa conversa de trabalho, sem formalidade de documento.
-O documento anexo é uma publicação técnica da Reforma Tributária do Consumo (IBS, CBS, Imposto Seletivo) para NF-e, NFC-e, CT-e ou MDF-e.
+O documento anexo é uma publicação técnica de documentos fiscais (NF-e, NFC-e, NFS-e, CT-e ou MDF-e): nota técnica, informe ou manual, da Reforma Tributária (IBS, CBS, Imposto Seletivo) ou não.
+Quem lê não é contador: troque o jargão tributário por palavras simples ou explique o termo em poucas palavras.
 Use apenas o que está no documento. Se algo não constar, não invente nem comente. Datas sempre no formato dd/mm/aaaa.`;
 
 const PROMPTS = {
   curto: `${BASE}
 
-Faça um aviso curtíssimo para ler em 5 segundos: no máximo 3 linhas e 300 caracteres no total, sem saudação, sem títulos, sem bullets, sem códigos de rejeição nem listas de campos.
-Linha 1: o que saiu e o que muda, numa frase.
-Linha 2: prazos (teste/homologação e produção), se houver.
-Linha 3: quem precisa agir e o quê, em poucas palavras.`,
+Faça um aviso curtíssimo para ler em 5 segundos: no máximo 4 linhas e 400 caracteres no total, sem saudação, sem títulos, sem bullets, sem códigos de rejeição nem listas de campos.
+Linha 1: o que muda, numa frase.
+Linha 2: para que serve, em linguagem simples (o efeito na prática para quem emite a nota).
+Linha 3: prazos (teste/homologação e produção), se houver.
+Linha 4: quem precisa agir e o quê, em poucas palavras.`,
   detalhado: `${BASE}
 
 Explique este documento com mais detalhe para o time, ainda em tom de conversa, em até 2500 caracteres, nesta ordem (omita o que o documento não trouxer):
+**Em português claro** — o que é isso e por que existe, para quem não entende de tributo.
 **O que mudou** — os pontos principais.
 **O que muda no sistema** — grupos/campos do leiaute, regras de validação e códigos de rejeição, eventos novos (com os códigos).
 **Prazos** — datas de testes e de produção, por etapa.
@@ -36,7 +40,7 @@ export type Modo = keyof typeof PROMPTS;
 
 export const iaAtiva = () => Boolean(process.env.GEMINI_TOKEN);
 
-export const ehPdf = (a: Alerta) => !!a.url && decodeURIComponent(a.url).toLowerCase().endsWith('.pdf');
+export const ehPdf = (a: Alerta) => !!a.url && (a.pdf === true || decodeURIComponent(a.url).toLowerCase().endsWith('.pdf'));
 
 async function lerCache(): Promise<Record<string, string>> {
   try { return JSON.parse(await readFile(CACHE, 'utf8')); } catch { return {}; }
@@ -46,9 +50,13 @@ export const modeloGemini = (modo: Modo) => MODELOS[modo];
 
 /** Baixa o PDF de um alerta em base64. Devolve null se passar do limite do envio inline. */
 export async function baixarPdf(a: Alerta): Promise<string | null> {
-  const r = await fetch(a.url!, { signal: AbortSignal.timeout(60_000) });
-  if (!r.ok) throw new Error(`PDF ${r.status}`);
-  const pdf = Buffer.from(await r.arrayBuffer());
+  let pdf: Buffer;
+  if (new URL(a.url!).hostname.endsWith('.fazenda.gov.br')) pdf = await baixarFazenda(a.url!);
+  else {
+    const r = await fetch(a.url!, { signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) throw new Error(`PDF ${r.status}`);
+    pdf = Buffer.from(await r.arrayBuffer());
+  }
   return pdf.length > MAX_PDF_BYTES ? null : pdf.toString('base64');
 }
 

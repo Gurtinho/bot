@@ -10,5 +10,5 @@ export async function carregar(): Promise<State | null> {
 
 export async function salvar(s: State) {
   await mkdir('data', { recursive: true });
-  await writeFile(FILE, JSON.stringify({ vistos: s.vistos.slice(-2000) }, null, 1));
+  await writeFile(FILE, JSON.stringify({ vistos: s.vistos.slice(-5000) }, null, 1));
 }

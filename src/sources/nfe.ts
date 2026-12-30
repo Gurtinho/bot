@@ -19,7 +19,7 @@ const decode = (s: string) =>
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&');
-const limpar = (s: string) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+export const limpar = (s: string) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 
 export const ehRTC = (txt: string) => /RTC|IBS|CBS|Reforma Tribut|Imposto Seletivo/i.test(txt);
 

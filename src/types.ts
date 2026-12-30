@@ -9,4 +9,6 @@ export interface Alerta {
   /** Página de listagem de onde o item veio, quando diferente do link principal. */
   pagina?: string;
   data?: string;
+  /** Marca links que entregam PDF sem a extensão na URL. */
+  pdf?: boolean;
 }
