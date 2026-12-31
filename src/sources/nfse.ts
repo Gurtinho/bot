@@ -3,10 +3,14 @@ import { registrar } from '../saude.js';
 import type { Alerta } from '../types.js';
 import { ehRTC, limpar } from './nfe.js';
 
-const BASE = 'https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica';
+const CAMINHO = 'pt-br/biblioteca/documentacao-tecnica';
+const BASE = `https://www.gov.br/nfse/${CAMINHO}`;
+// API do próprio site: só o conteúdo, sem depender da página montada.
+const API = `https://www.gov.br/nfse/++api++/${CAMINHO}`;
+const ESPERAS_MS = [0, 5_000, 15_000];
 const PAGINAS = ['rtc', 'documentacao-atual'];
 
-/** A página entrega o conteúdo como JSON escapado (\u003Ca href=...). */
+/** Página e API entregam o conteúdo como JSON escapado (\u003Ca href=...). */
 const desescapar = (s: string) =>
   s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\n/g, ' ').replace(/\\"/g, '"');
 
@@ -35,14 +39,34 @@ export function interpretarNfse(html: string, pagina: string): Alerta[] {
   return [...vistos.values()];
 }
 
+/**
+ * Sobrecarregado, o gov.br derruba a conexão ou devolve "sucesso" com a página vazia.
+ * Por isso alterna API e página, com pausa entre as tentativas, até vir algum documento.
+ */
+export async function lerPagina(p: string, ler = getText, esperas = ESPERAS_MS): Promise<Alerta[]> {
+  let erro = '';
+  for (const espera of esperas) {
+    if (espera) await new Promise((r) => setTimeout(r, espera));
+    for (const origem of [API, BASE]) {
+      try {
+        const itens = interpretarNfse(await ler(`${origem}/${p}`, 30_000), `${BASE}/${p}`);
+        if (itens.length) return itens;
+        erro ||= 'o site respondeu sem nenhum documento';
+      } catch (e) {
+        erro = (e as Error).message;
+      }
+    }
+  }
+  throw new Error(`${erro} (gov.br instável ou layout alterado)`);
+}
+
 /** NTs, schemas, anexos (leiautes/tabelas) e manuais de API da NFS-e nacional. */
 export async function nfse(): Promise<Alerta[]> {
   const out: Alerta[] = [];
   for (const p of PAGINAS) {
-    const url = `${BASE}/${p}`;
     try {
-      const itens = interpretarNfse(await getText(url), url);
-      registrar(`Portal NFS-e (${p})`, itens.length ? null : 'nenhum documento encontrado (o layout pode ter mudado)');
+      const itens = await lerPagina(p);
+      registrar(`Portal NFS-e (${p})`, null);
       out.push(...itens.filter((a) => !out.some((x) => x.id === a.id)));
     } catch (e) {
       registrar(`Portal NFS-e (${p})`, (e as Error).message);

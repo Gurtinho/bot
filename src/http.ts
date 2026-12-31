@@ -1,7 +1,11 @@
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { get } from 'node:https';
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { connect, rootCertificates } from 'node:tls';
+
+// O Node desiste de cada endereço em 250 ms; os portais do governo às vezes demoram mais só para conectar.
+setDefaultAutoSelectFamilyAttemptTimeout(5_000);
 
 export async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
@@ -9,8 +13,8 @@ export async function getJson<T>(url: string): Promise<T> {
   return (await r.json()) as T;
 }
 
-export async function getText(url: string): Promise<string> {
-  const r = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+export async function getText(url: string, limiteMs = 20_000): Promise<string> {
+  const r = await fetch(url, { signal: AbortSignal.timeout(limiteMs) });
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return await r.text();
 }
